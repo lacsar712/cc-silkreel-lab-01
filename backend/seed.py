@@ -15,6 +15,7 @@ def seed_data() -> None:
             return
         conn.execute("INSERT INTO cocoon_intake(intake_no, yard, kg, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['INTA-01', 'YARD-01', 11.0, '草稿', 'seed-cocoons', 'seeder', now_iso(), now_iso()])
         conn.execute("INSERT INTO cook_batch(cook_no, intake_no, pot_c, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['COOK-02', 'INTA-02', 12.0, '试煮', 'seed-cooks', 'seeder', now_iso(), now_iso()])
+        conn.execute("INSERT INTO cook_shadow(cook_no, intake_no, status, created_at) VALUES (?, ?, ?, ?)", ['COOK-02', 'INTA-02', '试煮', now_iso()])
         conn.execute("INSERT INTO brushing_desk(brush_no, cook_no, ends_n, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['BRUS-03', 'COOK-03', 13.0, '待索', 'seed-brushings', 'seeder', now_iso(), now_iso()])
         conn.execute("INSERT INTO denier_test(denier_no, brush_no, denier, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['DENI-04', 'BRUS-04', 14.0, '未检', 'seed-deniers', 'seeder', now_iso(), now_iso()])
         conn.execute("INSERT INTO drop_end(drop_no, brush_no, breaks_n, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['DROP-05', 'BRUS-05', 15.0, '未清', 'seed-drops', 'seeder', now_iso(), now_iso()])

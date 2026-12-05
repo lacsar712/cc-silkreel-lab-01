@@ -7,6 +7,8 @@
     SR.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "note"]);
     const sum = await SR.get(api + "/summary");
     document.getElementById("summary-box").textContent = JSON.stringify(sum, null, 2);
+    const refusals = await SR.get(api + "/refusals");
+    SR.renderTable(document.getElementById("refusal-table"), refusals.items || [], ["id", "intake_no", "cook_no", "reason", "actor", "created_at"]);
   }
   function bind() {
     SR.wireChrome();

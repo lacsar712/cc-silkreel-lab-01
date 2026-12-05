@@ -18,21 +18,37 @@ def snapshot(ref: str = "") -> dict[str, Any]:
         "tags": conn.execute("SELECT * FROM qc_tag ORDER BY id DESC LIMIT 8").fetchall(),
         }
     out = {k: [dict(r) for r in rows] for k, rows in packs.items()}
+    from services.cocoons_svc import draft_intake_refs, formal_intake_refs
+
+    draft_refs = draft_intake_refs()
+    openable = formal_intake_refs()
     checks = []
     for k, rows in out.items():
         ok = bool(rows)
-        checks.append({
-            "title": k,
-            "ok": ok,
-            "detail": ("已有记录" if ok else "尚无记录") + (f" · 引用={ref}" if ref else ""),
-        })
+        detail = ("已有记录" if ok else "尚无记录") + (f" · 引用={ref}" if ref else "")
+        if k == "cooks" and draft_refs:
+            # 煮茧就绪灯：草稿鲜茧在册时不得报可下锅。
+            ok = False
+            detail = "草稿鲜茧未入档，禁止开正式煮茧锅次：" + "、".join(
+                str(r.get("intake_no")) for r in draft_refs
+            )
+        checks.append({"title": k, "ok": ok, "detail": detail})
+    checks.append({
+        "title": "cook_gate",
+        "ok": not draft_refs,
+        "detail": (
+            "鲜茧点收含草稿章，草稿鲜茧禁开煮茧锅次" if draft_refs else "鲜茧点收无草稿，正式锅次可开"
+        ),
+    })
     from services.rules import rules_bundle
     return {
         "ref": ref,
         "pages": out,
+        "cook_openable": openable,
+        "cook_draft_refs": draft_refs,
         "rules": rules_bundle(),
         "readiness": {
-            "summary_zh": "联读齐套概览（基线占位，功能题再钉门闩）",
+            "summary_zh": "联读齐套概览（草稿鲜茧禁开煮茧锅次）",
             "checks": checks,
         },
     }

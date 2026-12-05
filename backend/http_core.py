@@ -8,7 +8,7 @@ from pathlib import Path
 import os
 
 from auth import ensure_users, login, user_of
-from db import ensure_db
+from db import connect, ensure_db
 from seed import seed_data
 from session_util import COOKIE, TOKEN_HDR, current_user, require_login, require_write
 from services.policy import policy_bundle
@@ -128,6 +128,26 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
         except PermissionError:
             return json_bytes({"error": "未登录"}, 401) + (None, None, None)
         return json_bytes(gate.board()) + (None, None, None)
+
+    if method == "GET" and path == "/api/cooks/refusals":
+        try:
+            require_login(req)
+        except PermissionError:
+            return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+        from services import cooks_svc
+        intake_no = req.query.get("intake_no") or ""
+        if intake_no:
+            return json_bytes({"items": cooks_svc.refusal_items(intake_no)}) + (None, None, None)
+        with connect() as conn:
+            rows = conn.execute("SELECT * FROM cook_refusal ORDER BY id DESC LIMIT 200").fetchall()
+        return json_bytes({"items": [dict(r) for r in rows]}) + (None, None, None)
+    if method == "GET" and path == "/api/cooks/reconcile":
+        try:
+            require_login(req)
+        except PermissionError:
+            return json_bytes({"error": "未登录"}, 401) + (None, None, None)
+        from services import cooks_svc
+        return json_bytes(cooks_svc.reconcile_shadow()) + (None, None, None)
 
     from services import API_MAP
     for slug, modname in API_MAP.items():

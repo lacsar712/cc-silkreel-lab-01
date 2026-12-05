@@ -19,6 +19,26 @@ def get_item(item_id: int) -> dict[str, Any] | None:
     return dict(r) if r else None
 
 
+def formal_intake_refs() -> list[dict[str, Any]]:
+    """已入档鲜茧号：煮茧开煮读口只认这些号牌，草稿不进可下锅集合。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, intake_no, yard, kg, status FROM cocoon_intake "
+            "WHERE status NOT IN ('草稿', '失败') ORDER BY id DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def draft_intake_refs() -> list[dict[str, Any]]:
+    """草稿鲜茧号：煮茧就绪灯与读引用专用，禁止直接下锅。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, intake_no, yard, kg, status, note FROM cocoon_intake "
+            "WHERE status='草稿' ORDER BY id DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     data = dict(payload or {})
     data.setdefault("status", '草稿')

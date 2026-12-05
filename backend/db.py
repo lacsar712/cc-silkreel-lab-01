@@ -97,6 +97,21 @@ CREATE TABLE IF NOT EXISTS qc_tag(
   created_at TEXT,
   updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS cook_refusal(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  intake_no TEXT NOT NULL,
+  cook_no TEXT,
+  reason TEXT NOT NULL,
+  actor TEXT,
+  created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS cook_shadow(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cook_no TEXT NOT NULL,
+  intake_no TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   username TEXT UNIQUE NOT NULL,
@@ -124,6 +139,15 @@ def connect() -> sqlite3.Connection:
 def ensure_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        # 同一茧批号只允许一口正式煮茧锅次；并发写入的最后一道库闸。
+        try:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS ux_cook_batch_formal_intake "
+                "ON cook_batch(intake_no) WHERE status='正式'"
+            )
+        except sqlite3.IntegrityError:
+            # 历史库若已有重复正式锅次，保留存量；服务层事务仍会拦住新增。
+            pass
         conn.commit()
 
 

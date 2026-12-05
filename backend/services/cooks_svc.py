@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+import sqlite3
+
+import db
 from db import audit, connect, now_iso
 
 
@@ -17,6 +20,97 @@ def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         r = conn.execute("SELECT * FROM cook_batch WHERE id=?", (item_id,)).fetchone()
     return dict(r) if r else None
+
+
+def _cocoon_status(conn, intake_no: str) -> str | None:
+    row = conn.execute(
+        "SELECT status FROM cocoon_intake WHERE intake_no=? ORDER BY id DESC LIMIT 1",
+        (intake_no,),
+    ).fetchone()
+    return str(row["status"]) if row else None
+
+
+def _reject(intake_no: str, cook_no: str | None, reason: str, actor: str) -> None:
+    """拒绝原因落在煮茧侧拒绝册，正式锅次表不得留痕。"""
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO cook_refusal(intake_no, cook_no, reason, actor, created_at) VALUES (?,?,?,?,?)",
+            (intake_no, cook_no, reason, actor, now_iso()),
+        )
+        conn.commit()
+
+
+def refusal_items(intake_no: str) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM cook_refusal WHERE intake_no=? ORDER BY id DESC",
+            (intake_no,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _guard_cook_write(conn, cook_no: str, intake_no: str, status: str) -> None:
+    """正式锅次的两道闸：鲜茧须已入档；同一茧批号只准一口正式锅。"""
+    if status != '正式':
+        return
+    cocoon_status = _cocoon_status(conn, intake_no)
+    if cocoon_status == '草稿':
+        raise ValueError(f"鲜茧 {intake_no} 仍为草稿，禁止开正式煮茧锅次")
+    if cocoon_status is None:
+        raise ValueError(f"鲜茧 {intake_no} 未在点收册建档，禁止开正式煮茧锅次")
+    dup = conn.execute(
+        "SELECT id FROM cook_batch WHERE intake_no=? AND status='正式'",
+        (intake_no,),
+    ).fetchone()
+    if dup:
+        raise ValueError(f"鲜茧 {intake_no} 已有一口正式锅次，不得重复开锅")
+
+
+def read_view() -> dict[str, Any]:
+    """煮茧读引用：草稿鲜茧与正式锅次拆成两列。"""
+    with connect() as conn:
+        drafts = conn.execute(
+            "SELECT id, intake_no, yard, kg, status, note FROM cocoon_intake "
+            "WHERE status='草稿' ORDER BY id DESC"
+        ).fetchall()
+        formal = conn.execute(
+            "SELECT id, cook_no, intake_no, pot_c, status, note FROM cook_batch "
+            "WHERE status='正式' ORDER BY id DESC"
+        ).fetchall()
+    return {
+        "draft_cocoon_refs": [dict(r) for r in drafts],
+        "formal_cook_rows": [dict(r) for r in formal],
+    }
+
+
+def reconcile_shadow() -> dict[str, Any]:
+    """南浔鲜茧与锅次影子对账：逐口比对主册与影子册。"""
+    with connect() as conn:
+        main_rows = [dict(r) for r in conn.execute(
+            "SELECT cook_no, intake_no, status FROM cook_batch ORDER BY id"
+        ).fetchall()]
+        shadow_rows = [dict(r) for r in conn.execute(
+            "SELECT cook_no, intake_no, status FROM cook_shadow ORDER BY id"
+        ).fetchall()]
+    missing = [r for r in main_rows if r not in shadow_rows]
+    orphan = [r for r in shadow_rows if r not in main_rows]
+    return {
+        "ok": not missing and not orphan,
+        "main_count": len(main_rows),
+        "shadow_count": len(shadow_rows),
+        "missing_in_shadow": missing,
+        "orphan_in_shadow": orphan,
+    }
+
+
+def openable_cocoon_refs() -> list[dict[str, Any]]:
+    """开煮页改挂的读口：只留已入档鲜茧，草稿号牌不再出现。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, intake_no, yard, kg, status FROM cocoon_intake "
+            "WHERE status NOT IN ('草稿', '失败') ORDER BY id DESC"
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
@@ -39,13 +133,41 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     cols = ['cook_no', 'intake_no', 'pot_c', 'status', 'note', 'actor', 'created_at', 'updated_at']
     values = [data.get(c) for c in cols]
     ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
+
+    # BEGIN IMMEDIATE：先锁再查再写，挡住两个司炉同时按下同一茧批号。
+    conn = sqlite3.connect(db.DB_PATH, isolation_level=None, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _guard_cook_write(conn, str(data["cook_no"]), str(data["intake_no"]), str(data["status"]))
         cur = conn.execute(
             "INSERT INTO cook_batch (" + ", ".join(cols) + ") VALUES (" + ph + ")",
             values,
         )
-        conn.commit()
-        item_id = int(cur.lastrowid)
+        # 南浔鲜茧与锅次影子对账：同事务双写，任一侧失败整笔回滚。
+        conn.execute(
+            "INSERT INTO cook_shadow(cook_no, intake_no, status, created_at) VALUES (?,?,?,?)",
+            (data["cook_no"], data["intake_no"], data["status"], data["created_at"]),
+        )
+        conn.execute("COMMIT")
+    except ValueError as e:
+        conn.execute("ROLLBACK")
+        conn.close()
+        _reject(str(data["intake_no"]), str(data["cook_no"]), str(e), actor)
+        raise
+    except sqlite3.IntegrityError as e:
+        conn.execute("ROLLBACK")
+        conn.close()
+        reason = f"同一茧批号不得出现第二口正式锅次: {e}"
+        _reject(str(data["intake_no"]), str(data["cook_no"]), reason, actor)
+        raise ValueError(reason) from e
+    except Exception:
+        conn.execute("ROLLBACK")
+        conn.close()
+        raise
+    conn.close()
+    item_id = int(cur.lastrowid)
+
     audit("cook_batch", item_id, "create", "煮茧锅次写入", actor)
     item = get_item(item_id)
     if not item:
